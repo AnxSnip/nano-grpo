@@ -55,13 +55,22 @@ def test_temperature_and_entropy(tiny_model, tiny_tok):
         torch.testing.assert_close(lp[i, :n], ref, atol=1e-5, rtol=0)
 
 
-def test_split_preserves_rows(tiny_tok):
+def test_micro_batches_cover_rows_trimmed(tiny_model, tiny_tok):
     prompts, comps = _setup(tiny_tok)
     adv = torch.arange(4.0)
     batch = build_batch(prompts, comps, adv, adv * 2, tiny_tok.pad_token_id)
-    parts = batch.split(3)
-    assert [p.input_ids.shape[0] for p in parts] == [3, 1]
-    assert all(p.prompt_len == batch.prompt_len for p in parts)
-    for f in ("input_ids", "attention_mask", "completion_mask", "advantages", "rewards"):
-        torch.testing.assert_close(torch.cat([getattr(p, f) for p in parts]), getattr(batch, f))
+    parts = batch.micro_batches(3)
+    assert [mb.input_ids.shape[0] for _, mb in parts] == [3, 1]
+    rows = torch.cat([r for r, _ in parts])
+    assert sorted(rows.tolist()) == [0, 1, 2, 3]
+    # longest rows first; the lone short row (prompt 2 + completion 2) is trimmed to width 4
+    last_rows, last = parts[-1]
+    assert last_rows.tolist() == [3] and last.prompt_len == 2 and last.input_ids.shape == (1, 4)
+    with torch.no_grad():
+        full = completion_logprobs(tiny_model, batch, 1.0)
+        for r, mb in parts:
+            torch.testing.assert_close(mb.advantages, adv[r])
+            lp = completion_logprobs(tiny_model, mb, 1.0)
+            torch.testing.assert_close(lp, full[r, : lp.shape[1]], atol=1e-5, rtol=0)
+            assert (full[r, lp.shape[1]:] == 0).all()
     assert batch.to("cpu").input_ids.device.type == "cpu"

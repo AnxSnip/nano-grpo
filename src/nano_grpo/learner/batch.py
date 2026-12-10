@@ -21,16 +21,26 @@ class RolloutBatch:
             for f in fields(self)
         })
 
-    def split(self, micro: int) -> list["RolloutBatch"]:
-        n = self.input_ids.shape[0]
-        return [
-            RolloutBatch(
-                self.input_ids[s : s + micro], self.attention_mask[s : s + micro],
-                self.completion_mask[s : s + micro], self.prompt_len,
-                self.advantages[s : s + micro], self.rewards[s : s + micro],
-            )
-            for s in range(0, n, micro)
-        ]
+    def micro_batches(self, micro: int) -> list[tuple[Tensor, "RolloutBatch"]]:
+        """Length-sorted micro-batches, each trimmed to its own longest prompt and completion.
+
+        Returns ``(rows, mb)`` pairs: ``rows`` indexes this batch, and ``mb`` keeps only the
+        columns its rows use, so a micro-batch of short rows does not pay for the longest row
+        of the whole step. Trimmed columns are all padding, so log-probs are unchanged.
+        """
+        P = self.prompt_len
+        p_len = self.attention_mask[:, :P].sum(1)
+        c_len = self.completion_mask.sum(1).long()
+        order = torch.argsort(p_len + c_len, descending=True, stable=True)
+        out = []
+        for rows in order.split(micro):
+            p = int(p_len[rows].max())
+            c = max(int(c_len[rows].max()), 1)
+            out.append((rows, RolloutBatch(
+                self.input_ids[rows, P - p : P + c], self.attention_mask[rows, P - p : P + c],
+                self.completion_mask[rows, :c], p, self.advantages[rows], self.rewards[rows],
+            )))
+        return out
 
 
 def build_batch(
@@ -62,17 +72,25 @@ def completion_logprobs(
     P = batch.prompt_len
     C = batch.completion_mask.shape[1]
     pos = (batch.attention_mask.cumsum(-1) - 1).clamp(min=0)
+    # logits_to_keep: the LM head runs only on positions P-1 .. P+C-1 (the prompt's logits are
+    # never needed); the last kept position predicts past the end and is dropped.
     logits = model(
-        input_ids=batch.input_ids, attention_mask=batch.attention_mask, position_ids=pos
-    ).logits
-    logits = logits[:, P - 1 : P + C - 1].float() / temperature  # completion slice only
-    logp = torch.log_softmax(logits, dim=-1)
+        input_ids=batch.input_ids, attention_mask=batch.attention_mask, position_ids=pos,
+        logits_to_keep=C + 1,
+    ).logits[:, :-1]
+    logits = logits.float() / temperature
     tokens = batch.input_ids[:, P : P + C]
     valid = batch.completion_mask > 0
-    lp = logp.gather(-1, tokens[..., None])[..., 0]
+    # log p(token) = logit[token] - logsumexp(logits): no [N, C, V] log_softmax tensor.
+    lp = logits.gather(-1, tokens[..., None])[..., 0] - torch.logsumexp(logits, dim=-1)
     lp = torch.where(valid, lp, torch.zeros_like(lp))
     if not with_entropy:
         return lp
-    with torch.no_grad():  # a metric only: keep the fp32 [N, C, V] temporaries out of the graph
-        ent = -(logp.exp() * logp).sum(-1)
+    with torch.no_grad():  # a metric only: one row at a time, outside the autograd graph
+        ent = torch.cat([_entropy(row) for row in logits.detach().split(1)])
     return lp, torch.where(valid, ent, torch.zeros_like(ent))
+
+
+def _entropy(logits: Tensor) -> Tensor:
+    logp = torch.log_softmax(logits, dim=-1)
+    return -(logp.exp() * logp).sum(-1)

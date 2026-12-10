@@ -49,7 +49,7 @@ class Learner:
 
         self.optimizer.zero_grad(set_to_none=True)
         loss_sum = kl_sum = clip_sum = ent_sum = 0.0
-        for i, mb in enumerate(batch.split(micro)):
+        for rows_idx, mb in batch.micro_batches(micro):
             rows = mb.input_ids.shape[0]
             tokens = mb.completion_mask.sum().item()
             with autocast(self.device, self.dtype):
@@ -59,7 +59,8 @@ class Learner:
                         if self.ref_model is not None else None
                     )
                 logp, ent = completion_logprobs(self.model, mb, temp, with_entropy=True)
-            mb_old = logp.detach() if old_logp is None else old_logp[i * micro : (i + 1) * micro]
+            mb_old = (logp.detach() if old_logp is None
+                      else old_logp[rows_idx.to(old_logp.device), : logp.shape[1]].to(logp.device))
             loss, m = grpo_loss(
                 logp, mb_old, ref_logp, mb.advantages, mb.completion_mask,
                 cfg.loss, cfg.rollout.max_completion_len,
