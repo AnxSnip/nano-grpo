@@ -95,7 +95,7 @@ rollouts. See "Learner speedup" below: it closes the gap.
 
 - 2–3 more seeds per framework to settle parity.
 - Weight sync to vLLM (2.4 s, now 24% of a step) is the next speed target.
-- Compare against TRL with its speed options enabled.
+- Try `torch_compile`, larger micro-batches and FlashAttention 2 on both trainers.
 - Address the zero-variance groups (larger groups, harder/easier problem mix, or filtering).
 
 ## Learner speedup (2026-12-10)
@@ -125,8 +125,10 @@ Same config, seed and hardware as above, rerun with nano-grpo (1× H100):
 
 The learner step is 2.3× faster and no longer depends on the longest completion (5.65 s on
 steps with a 1,024-token completion, 5.41 s otherwise). A whole step is **1.46× faster than TRL**
-with the settings both runs share (micro-batch 8, gradient checkpointing, bf16 autocast); TRL's
-own speed options (padding-free training, Liger kernels) were not enabled.
+with the settings both runs share (micro-batch 8, gradient checkpointing, bf16 autocast). TRL
+already uses a fused, chunked LM head; its GRPO trainer has no padding-free option and pads every
+micro-batch to the step's longest completion. `torch_compile`, larger micro-batches and
+FlashAttention 2 were not tried for either trainer.
 
 Final eval of the rerun, same protocol as above:
 
