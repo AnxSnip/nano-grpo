@@ -79,9 +79,9 @@ Gains flatten after step ~200.
 | Mean seconds per step | 17.3 | 14.6 |
 | Total training time (300 steps) | 86 min | 73 min |
 
-nano-grpo is ~18% slower per step (its periodic held-out eval is excluded). Generation is only
-11% of its step time and the learner step is 75%, so the gap is in the training step, not in
-rollouts.
+nano-grpo was ~18% slower per step (its periodic held-out eval is excluded). Generation was only
+11% of its step time and the learner step 75%, so the gap was in the training step, not in
+rollouts. See "Learner speedup" below: it closes the gap.
 
 ### Caveats
 
@@ -94,5 +94,50 @@ rollouts.
 ### Next
 
 - 2–3 more seeds per framework to settle parity.
-- Profile nano-grpo's learner step to close the speed gap.
+- Weight sync to vLLM (2.4 s, now 24% of a step) is the next speed target.
+- Compare against TRL with its speed options enabled.
 - Address the zero-variance groups (larger groups, harder/easier problem mix, or filtering).
+
+## Learner speedup (2026-12-10)
+
+The learner step's time followed the longest completion of the step, not the mean: every row
+was padded to the step's longest completion, often the 1,024-token cap, and every micro-batch
+kept that width. Steps with one 1,024-token completion trained in 17.0 s, others in 11.1 s.
+
+Two changes to the learner (`learner/batch.py`), no change to the loss:
+
+- **Trimmed micro-batches.** Rows are sorted by length and each micro-batch of 8 is cut to its
+  own longest prompt and completion. The removed columns are padding only.
+- **Completion-only log-probs.** The LM head runs only on completion positions
+  (`logits_to_keep`), log-probs are `logit − logsumexp` with no fp32 `[N, C, V]` `log_softmax`
+  kept for backward, and the entropy metric is computed one row at a time outside the graph.
+
+Same config, seed and hardware as above, rerun with nano-grpo (1× H100):
+
+| Seconds per step (mean of 300) | nano-grpo before | nano-grpo after | TRL |
+|---|---|---|---|
+| Learner step | 12.9 | **5.5** | |
+| Generation | 1.9 | 2.0 | |
+| Weight sync to vLLM | 2.4 | 2.4 | |
+| **Whole step** (eval excluded) | 17.3 | **10.0** | 14.6 |
+| Wall clock incl. periodic eval | 87 min | **51 min** | 73 min (no eval) |
+| Peak GPU memory | 56.6 GB | 50.0 GB | |
+
+The learner step is 2.3× faster and no longer depends on the longest completion (5.65 s on
+steps with a 1,024-token completion, 5.41 s otherwise). A whole step is **1.46× faster than TRL**
+with the settings both runs share (micro-batch 8, gradient checkpointing, bf16 autocast); TRL's
+own speed options (padding-free training, Liger kernels) were not enabled.
+
+Final eval of the rerun, same protocol as above:
+
+| Metric | nano-grpo before | nano-grpo after | TRL |
+|---|---|---|---|
+| pass@1 (greedy) | 24.8% | 26.8% | 26.7% |
+| mean@8 | 23.8% | 24.4% | 23.3% |
+| pass@8 | 38.8% | 42.7% | 42.7% |
+| Format rate | 99.5% | 99.0% | 98.5% |
+| Reward timeouts / errors | 0 / 0 | 0 / 0 | 0 / 0 |
+
+The training curves match the first run (last-50-step reward 0.286 in both, KL 0.100 vs 0.103).
+The eval differences are within one-seed noise (±4 pts): the change reorders floating-point
+sums, so the trajectory differs slightly, but the objective is the same.
