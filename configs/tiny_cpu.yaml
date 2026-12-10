@@ -1,0 +1,19 @@
+model:
+  name: trl-internal-testing/tiny-Qwen2ForCausalLM-2.5
+  dtype: float32
+  grad_checkpointing: false
+data:
+  task: countdown
+rollout:
+  backend: hf
+  group_size: 2
+  prompts_per_step: 2
+  max_completion_len: 8
+loss:
+  kl_beta: 0.04
+train:
+  steps: 5
+  eval_every: 5
+  eval_size: 2
+  lr: 1.0e-4
+  micro_batch_size: 4

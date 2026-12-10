@@ -1,0 +1,15 @@
+.venv/
+runs/
+wandb/
+__pycache__/
+.idea/
+
+# Local-only: AIchor deployment and Claude/agent tooling
+.superpowers/
+.claude/
+CLAUDE.md
+manifest.yaml
+mlops/
+docker/
+.dockerignore
+docs/

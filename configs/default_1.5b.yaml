@@ -1,0 +1,17 @@
+model:
+  name: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+  grad_checkpointing: true
+data:
+  task: countdown
+  prefill: "<think>"  # B0: without it 0.5B formats 0.075% of samples
+rollout:
+  backend: vllm
+  group_size: 8
+  prompts_per_step: 32  # set after B2 cost measurement
+  max_completion_len: 512
+loss:
+  kl_beta: 0.04
+train:
+  steps: 200  # set after B2 cost measurement
+  lr: 1.0e-6

@@ -1,0 +1,22 @@
+model:
+  name: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+  grad_checkpointing: true
+data:
+  task: countdown
+  prefill: "<think>"  # 1.5B: format 54% -> 65% with prefill (exp 54c51df1)
+rollout:
+  backend: vllm
+  group_size: 8
+  prompts_per_step: 32  # 256 completions/step
+  max_completion_len: 1024  # completions lengthen during RL; 512 would truncate them
+  vllm_gpu_mem: 0.3
+loss:
+  kl_beta: 0.04
+train:
+  steps: 300
+  lr: 1.0e-6
+  eval_every: 50
+  save_every: 0  # final weights only (run_dir/final)
+log:
+  run_name: countdown-1.5b-prefill
