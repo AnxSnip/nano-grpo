@@ -4,7 +4,7 @@ wandb/
 __pycache__/
 .idea/
 
-# Local-only: AIchor deployment and Claude/agent tooling
+# Local-only files
 .superpowers/
 .claude/
 CLAUDE.md
